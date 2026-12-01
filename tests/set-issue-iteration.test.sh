@@ -2,6 +2,8 @@
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
 SCRIPT="$ROOT/scripts/set-issue-iteration.sh"
+# Before both iterations below start, so no test adds one unless it sets TODAY itself.
+export TODAY=2026-05-01
 
 # Two iterations: It1 from 2026-06-01 and It2 from 2026-06-15, 14 days each.
 BOARD='{"data":{"organization":{"projectV2":{"id":"PVT_1","field":{"id":"PVTIF_1","configuration":{
@@ -27,7 +29,10 @@ common() {
   stub_gh
   reply 'api graphql -f owner=mark-my-work -F number=2 -f field=Iteration -f query=*configuration*' 0 "$BOARD"
   reply 'api graphql -f project=*' 0 '{"data":{}}'
+  reply 'api graphql --input -' 0 '{"data":{}}'
 }
+# The request body of the run's one --input call.
+added_body() { cat "$STUB_DIR"/input.*; }
 
 # --- Each completed issue with no Iteration gets the iteration containing its closing date
 common
@@ -103,6 +108,46 @@ stub_gh
 out=$("$SCRIPT" --dryrun 2>&1); assert_eq "unknown argument: exits 2" "$?" 2
 assert_contains "unknown argument: names it" "$out" "unknown argument '--dryrun'"
 assert_absent "unknown argument: reads nothing" "$(calls)" "api graphql"
+
+# --- With one iteration ahead, the next is added, titled with its end date, keeping every id
+common
+reply 'api graphql --paginate *' 0 "$(items_json)"
+out=$(TODAY=2026-06-10 "$SCRIPT" 2>&1); assert_eq "add one: exits 0" "$?" 0
+body=$(added_body)
+assert_contains "add one: reports it" "$out" "added iteration 2026-07-12 (2026-06-29, 14 days)"
+assert_eq "add one: keeps the existing iterations with their ids, then adds the new one" \
+  "$(jq -c '.variables.input.iterationConfiguration.iterations' <<<"$body")" \
+  '[{"id":"it1","title":"Iteration 1","startDate":"2026-06-01","duration":14},{"id":"it2","title":"Iteration 2","startDate":"2026-06-15","duration":14},{"title":"2026-07-12","startDate":"2026-06-29","duration":14}]'
+assert_eq "add one: on the Iteration field" "$(jq -r '.variables.input.fieldId' <<<"$body")" PVTIF_1
+
+# --- With the list run out, iterations are added until two start after today
+common
+reply 'api graphql --paginate *' 0 "$(items_json)"
+TODAY=2026-07-15 "$SCRIPT" >/dev/null 2>&1
+assert_eq "catch up: adds until two start after today" \
+  "$(jq -c '[.variables.input.iterationConfiguration.iterations[2:][] | .startDate]' <<<"$(added_body)")" \
+  '["2026-06-29","2026-07-13","2026-07-27","2026-08-10"]'
+
+# --- With two iterations ahead, none is added
+common
+reply 'api graphql --paginate *' 0 "$(items_json)"
+"$SCRIPT" >/dev/null 2>&1
+assert_absent "enough ahead: adds none" "$(calls)" "--input -"
+
+# --- A dry run reports the iteration it would add, and adds none
+common
+reply 'api graphql --paginate *' 0 "$(items_json)"
+out=$(TODAY=2026-06-10 "$SCRIPT" --dry-run 2>&1)
+assert_contains "dry add: says what it would add" "$out" "would add iteration 2026-07-12 (2026-06-29, 14 days)"
+assert_absent  "dry add: adds none" "$(calls)" "--input -"
+
+# --- A failed add is a failure, and the issues are still set
+common
+reply_first 'api graphql --input -' 1 '{"message":"Resource not accessible by integration"}'
+reply 'api graphql --paginate *' 0 "$(items_json '1|CLOSED|COMPLETED|2026-06-02T00:00:00Z|')"
+out=$(TODAY=2026-06-10 "$SCRIPT" 2>&1); assert_eq "failed add: exits 1" "$?" 1
+assert_contains "failed add: names the iteration" "$out" "could not add the next iteration(s): 2026-07-12"
+assert_contains "failed add: still sets the issues" "$(calls)" "-f item=PVTI_1 "
 
 # --- The workflow runs the script, with --dry-run when that input is ticked
 wf="$ROOT/.github/workflows/reconcile-issue-labels.yml"

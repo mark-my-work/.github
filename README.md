@@ -7,7 +7,7 @@ The GitHub setup every `mark-my-work` repository shares. The design of record is
 | `.github/ISSUE_TEMPLATE/` | the issue templates GitHub offers in every repository without its own |
 | `.github/workflows/mmw-board-*.yml` | the MMW board workflows every repository calls at `@main` from its own caller files |
 | `.github/workflows/assign-branch-issue.yml` | assigns an issue to whoever pushes a branch named for it; every repository calls it at `@main` |
-| `.github/workflows/reconcile-issue-labels.yml` | the label reconcile, and the setting of each issue's Points from its Human Effort and Implementation Risk, run here for every repository, and the setting of the MMW board's Iteration on each completed issue |
+| `.github/workflows/reconcile-issue-labels.yml` | the label reconcile, and the setting of each issue's Points from its Human Effort and Implementation Risk, run here for every repository, and the setting of the MMW board's Iteration on each completed issue, with the board's next iteration added when fewer than two are ahead |
 | `.github/workflows/verify-authors.yml` | the authorship check the `default-branch` ruleset requires on every pull request |
 | `.github/workflows/check-triggers.yml`, `.github/workflows/test.yml` | the checks the `github-repo-checks` ruleset requires on this repository's pull requests |
 | `rulesets/`, `bin/apply-rulesets` | the organization rulesets, applied with `bin/apply-rulesets` |

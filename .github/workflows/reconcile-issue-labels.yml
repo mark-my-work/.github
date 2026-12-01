@@ -3,9 +3,9 @@ name: Reconcile issue labels, Points and Iteration
 # Keeps Epic, needs-priority and needs-effort correct on every open issue in every private
 # mark-my-work repository; scripts/reconcile-issue-labels.sh states the rules. Then sets Points
 # on every issue whose Points is blank and whose Human Effort and Implementation Risk are set;
-# scripts/set-issue-points.sh states the rule (mark-my-work/mmw#800). Then sets the MMW board's
-# Iteration on every completed issue that has none; scripts/set-issue-iteration.sh states the
-# rule (mark-my-work/mmw#800). One job for the whole organization, every 6 hours; this
+# scripts/set-issue-points.sh states the rule (mark-my-work/mmw#800). Then adds the MMW board's
+# next iteration when fewer than two start after today, and sets Iteration on every completed
+# issue that has none; scripts/set-issue-iteration.sh states the rules (mark-my-work/mmw#800). One job for the whole organization, every 6 hours; this
 # repository is public, so the run costs no Actions minutes.
 # A label, a Points value or an Iteration may lag reality by up to 6 hours (mark-my-work/mmw#778).
 #
@@ -39,11 +39,11 @@ on:
         type: boolean
         default: false
       iteration:
-        description: Set Iteration on completed issues where it is blank
+        description: Add the next iterations, and set Iteration on completed issues where it is blank
         type: boolean
         default: true
       iteration_dry_run:
-        description: List the Iterations it would set, and set none
+        description: List the iterations it would add and the Iterations it would set, and change none
         type: boolean
         default: false
 

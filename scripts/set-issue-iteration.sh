@@ -4,8 +4,12 @@
 # whose dates contain the issue's closing date, in UTC. An Iteration already set is never
 # changed, so a value set by hand stays. The board's Insights sum Points by Iteration to show
 # velocity (mark-my-work/mmw#800).
+# First, while fewer than MIN_AHEAD iterations start after today (UTC), it adds the next
+# iteration: as long as the last one, starting the day after it ends, and titled with its own
+# end date, YYYY-MM-DD, the board's naming convention.
 # Usage: set-issue-iteration.sh [--dry-run]   (--dry-run: report what it would set, set nothing)
-# Needs GH_TOKEN that reads the board and the issues on it, and writes the board's fields:
+# Needs GH_TOKEN that reads the board and the issues on it, and writes the board's fields and
+# their settings:
 # the MMW Automation app's token.
 #
 # A completed issue whose closing date is in no iteration is a failure: add the missing
@@ -16,6 +20,8 @@ set -uo pipefail
 OWNER=mark-my-work
 PROJECT_NUMBER=2
 ITERATION_FIELD=Iteration
+MIN_AHEAD=2
+TODAY=${TODAY:-$(date -u +%F)}   # TODAY is set only by the tests
 
 failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
@@ -46,6 +52,41 @@ read_board() {
     | select(.field.id != null)
     | {project: .id, field: .field.id,
        iterations: (.field.configuration.iterations + .field.configuration.completedIterations)}' <<<"$raw"
+}
+
+# Prints the iterations to add, as JSON lines {title, startDate, duration}, so that MIN_AHEAD
+# iterations start after TODAY. Prints nothing when the field has no iteration to follow.
+next_iterations() {
+  local board=$1
+  jq -c --arg today "$TODAY" --argjson min "$MIN_AHEAD" '
+    def day: . + "T00:00:00Z" | fromdateiso8601;
+    def date: strftime("%Y-%m-%d");
+    (.iterations | sort_by(.startDate)) as $its
+    | if ($its | length) == 0 then empty else
+        ([$its[] | select((.startDate | day) > ($today | day))] | length) as $ahead
+        | ($its[-1]) as $last
+        | ($min - $ahead) as $need
+        | if $need <= 0 then empty else
+            [range(1; 10000) | ($last.startDate | day) + $last.duration * 86400 * .] as $starts
+            | ([$starts | to_entries[] | select(.value > ($today | day)) | .key][$need - 1] + 1) as $count
+            | $starts[0:$count][]
+            | {title: ((. + ($last.duration - 1) * 86400) | date),
+               startDate: date, duration: $last.duration}
+          end
+      end' <<<"$board"
+}
+
+# Replaces the field's iterations with the existing ones, each with its id so that it keeps the
+# issues set to it, plus the new ones on stdin.
+add_iterations() {
+  local board=$1 new=$2 body
+  body=$(jq -c --argjson new "$(jq -s . <<<"$new")" '
+    (.iterations | sort_by(.startDate)) as $its
+    | {query: "mutation($input: UpdateProjectV2FieldInput!) { updateProjectV2Field(input: $input) { projectV2Field { ... on ProjectV2IterationField { id } } } }",
+       variables: {input: {fieldId: .field, iterationConfiguration: {
+         startDate: $its[0].startDate, duration: $its[-1].duration,
+         iterations: ([$its[] | {id, title, startDate, duration}] + $new)}}}}' <<<"$board")
+  gh api graphql --input - <<<"$body" >/dev/null
 }
 
 # Prints one TSV row per completed issue on the board with no Iteration:
@@ -103,7 +144,7 @@ set_iteration() {
 }
 
 main() {
-  local dry_run=false board project field rows item issue closed iteration title failed=0 unplaced=()
+  local dry_run=false board new project field rows item issue closed iteration title failed=0 unplaced=()
   case ${1-} in
     '') ;;
     --dry-run) dry_run=true ;;
@@ -114,6 +155,17 @@ main() {
   if ! board=$(read_board) || [ -z "$board" ]; then
     echo "::error::could not read the field '$ITERATION_FIELD' of $OWNER's project $PROJECT_NUMBER."
     exit 1
+  fi
+  new=$(next_iterations "$board")
+  if [ -n "$new" ]; then
+    if [ "$dry_run" = true ]; then
+      jq -r '"would add iteration \(.title) (\(.startDate), \(.duration) days)"' <<<"$new"
+    elif add_iterations "$board" "$new"; then
+      jq -r '"added iteration \(.title) (\(.startDate), \(.duration) days)"' <<<"$new"
+      board=$(read_board) || { echo "::error::could not read the field '$ITERATION_FIELD' again after adding iterations."; exit 1; }
+    else
+      record_failure "could not add the next iteration(s): $(jq -r .title <<<"$new" | paste -sd' ' -)"
+    fi
   fi
   project=$(jq -r .project <<<"$board")
   field=$(jq -r .field <<<"$board")
