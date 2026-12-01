@@ -1,12 +1,14 @@
-name: Reconcile issue labels
+name: Reconcile issue labels and Points
 
 # Keeps Epic, needs-priority and needs-effort correct on every open issue in every private
-# mark-my-work repository; scripts/reconcile-issue-labels.sh states the rules. One job for the
-# whole organization, every 6 hours; this repository is public, so the run costs no Actions
-# minutes. A label may lag reality by up to 6 hours (mark-my-work/mmw#778).
+# mark-my-work repository; scripts/reconcile-issue-labels.sh states the rules. Then sets Points
+# on every issue whose Points is blank and whose Human Effort and Implementation Risk are set;
+# scripts/set-issue-points.sh states the rule (mark-my-work/mmw#800). One job for the whole
+# organization, every 6 hours; this repository is public, so the run costs no Actions minutes.
+# A label or a Points value may lag reality by up to 6 hours (mark-my-work/mmw#778).
 #
 # GH_TOKEN is a one-hour token for the MMW Automation GitHub App, because the job changes
-# labels in repositories other than this one. Its key is why check-triggers.yml keeps every
+# labels and field values in repositories other than this one. Its key is why check-triggers.yml keeps every
 # workflow in this public repository off the triggers an outsider can start.
 on:
   schedule:
@@ -26,6 +28,14 @@ on:
         description: Reconcile the needs-effort label
         type: boolean
         default: true
+      points:
+        description: Set Points where it is blank
+        type: boolean
+        default: true
+      points_dry_run:
+        description: List the Points it would set, and set none
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,3 +73,16 @@ jobs:
           if [ "$EFFORT" = true ]; then selected+=(effort); fi
           if [ "${#selected[@]}" -eq 0 ]; then echo "Nothing selected."; exit 0; fi
           scripts/reconcile-issue-labels.sh "${selected[@]}"
+      - name: Set Points on every repository
+        # Runs after a failed label reconcile too: the two change different things.
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          POINTS: ${{ github.event_name != 'workflow_dispatch' || inputs.points }}
+          POINTS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.points_dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$POINTS" != true ]; then echo "Points not selected."; exit 0; fi
+          args=()
+          if [ "$POINTS_DRY_RUN" = true ]; then args+=(--dry-run); fi
+          scripts/set-issue-points.sh "${args[@]}"
