@@ -3,11 +3,13 @@ name: Reconcile issue labels, Points and Iteration
 # Keeps Epic, needs-priority and needs-effort correct on every open issue in every private
 # mark-my-work repository; scripts/reconcile-issue-labels.sh states the rules. Then sets Points
 # on every issue whose Points is blank and whose Human Effort and Implementation Risk are set;
-# scripts/set-issue-points.sh states the rule (mark-my-work/mmw#800). Then adds the MMW board's
+# scripts/set-issue-points.sh states the rule (mark-my-work/mmw#800). Then adds to the MMW board
+# each issue and pull request that is not on it, and sets Done on each closed one it adds;
+# scripts/add-missing-board-items.sh states the rules (mark-my-work/mmw#1341). Then adds the MMW board's
 # next iteration when fewer than two start after today, and sets Iteration on every completed
 # issue that has none; scripts/set-issue-iteration.sh states the rules (mark-my-work/mmw#800). One job for the whole organization, every 6 hours; this
 # repository is public, so the run costs no Actions minutes.
-# A label, a Points value or an Iteration may lag reality by up to 6 hours (mark-my-work/mmw#778).
+# A label, a Points value, a board item or an Iteration may lag reality by up to 6 hours (mark-my-work/mmw#778).
 #
 # GH_TOKEN is a one-hour token for the MMW Automation GitHub App, because the job changes
 # labels and field values in repositories other than this one. Its key is why check-triggers.yml keeps every
@@ -36,6 +38,14 @@ on:
         default: true
       points_dry_run:
         description: List the Points it would set, and set none
+        type: boolean
+        default: false
+      board_items:
+        description: Add each issue and pull request that is not on the MMW board
+        type: boolean
+        default: true
+      board_items_dry_run:
+        description: List the issues and pull requests it would add, and add none
         type: boolean
         default: false
       iteration:
@@ -96,6 +106,20 @@ jobs:
           args=()
           if [ "$POINTS_DRY_RUN" = true ]; then args+=(--dry-run); fi
           scripts/set-issue-points.sh "${args[@]}"
+      - name: Add missing items to the MMW board
+        # Runs after a failed earlier step too: each step changes different things. Runs before
+        # the Iteration step, so that a completed issue it adds gets its Iteration in the same run.
+        if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOARD_ITEMS: ${{ github.event_name != 'workflow_dispatch' || inputs.board_items }}
+          BOARD_ITEMS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.board_items_dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$BOARD_ITEMS" != true ]; then echo "Board items not selected."; exit 0; fi
+          args=()
+          if [ "$BOARD_ITEMS_DRY_RUN" = true ]; then args+=(--dry-run); fi
+          scripts/add-missing-board-items.sh "${args[@]}"
       - name: Set Iteration on the MMW board
         # Runs after a failed earlier step too: each step changes different things.
         if: ${{ !cancelled() && steps.app-token.outcome == 'success' }}
