@@ -29,6 +29,10 @@ reply_first() {
   { tail -n 1 "$STUB_DIR/rules.tsv"; sed '$d' "$STUB_DIR/rules.tsv"; } > "$STUB_DIR/rules.new"
   mv "$STUB_DIR/rules.new" "$STUB_DIR/rules.tsv"
 }
+# What gh writes to stderr, with GH_DEBUG=api, for a request GitHub ended with HTTP 504.
+# shellcheck disable=SC2034  # used by the tests that source this file
+GATEWAY_TIMEOUT=$(printf '%s\n' '* Request at 2026-12-07 00:26:27.1 +0000 UTC m=+0.1' '> POST /graphql HTTP/1.1' '' \
+  '< HTTP/2.0 504 Gateway Timeout' '< X-Github-Request-Id: AB12:CD34' '' '{"message":"timeout"}' '' '* Request took 10.2s' 'gh: HTTP 504')
 calls() { cat "$STUB_DIR/calls.log"; }
 finish() { if [ "$FAILS" -eq 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi; }
 # The request body of the Nth gh call (1-based), for calls made with --input -.

@@ -6,25 +6,27 @@
 # Usage: reconcile-issue-labels.sh [epics] [priority] [effort]   (no arguments: all three)
 # Needs GH_TOKEN with Issues: write on every repository: the MMW Automation app's token.
 #
+# It finds the issues whose label is wrong with GitHub's issue search, one search for each
+# correction, so a run reads no issue whose labels are right: a read of every open issue ran
+# into HTTP 504 responses (mark-my-work/mmw#1367).
+#
 # One failure never stops the rest: each repository and each reconcile is isolated, every
-# failed read or write is recorded, and the script exits 1 at the end if any happened. A
-# read that may be incomplete (over LIMIT open issues, fewer issues read than exist, or an
-# issue with over 100 labels or field values) is warned and not recorded.
+# failed read or write is recorded, and the script exits 1 at the end if any happened.
 # Label names are compared without regard to case, as GitHub compares them.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 EPIC_LABEL=Epic
 PRIORITY_FIELD=Priority
 EFFORT_FIELD='Human Effort'
-LIMIT=1000   # open issues read per repository by the Epic reconcile
-export EPIC_LABEL
 
 failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
 
 list_repos() {
-  gh repo list "$OWNER" --visibility private --no-archived --limit 1000 \
+  gh_read repo list "$OWNER" --visibility private --no-archived --limit 1000 \
     --json nameWithOwner,hasIssuesEnabled \
     --jq '.[] | select(.hasIssuesEnabled) | .nameWithOwner'
 }
@@ -34,7 +36,7 @@ declare -A LABELS=()
 read_labels() {
   local repo=$1 names
   [ -z "${LABELS[$repo]+set}" ] || return 0
-  names=$(gh api "repos/$repo/labels" --paginate --jq '.[].name | ascii_downcase') || return 1
+  names=$(gh_read api "repos/$repo/labels" --paginate --jq '.[].name | ascii_downcase') || return 1
   LABELS[$repo]=$'\n'"$names"$'\n'
 }
 
@@ -66,7 +68,7 @@ edit_label() {
     return 0
   fi
   if [ "$action" = remove ]; then
-    present=$(LABEL=$label gh issue view "$number" --repo "$repo" --json labels \
+    present=$(LABEL=$label gh_read issue view "$number" --repo "$repo" --json labels \
       --jq 'any(.labels[].name; ascii_downcase == (env.LABEL | ascii_downcase))' 2>/dev/null || true)
     if [ "$present" != true ]; then
       echo "$repo#$number: $label no longer present (concurrent removal, or state unreadable) -- treating removal as done."
@@ -77,86 +79,58 @@ edit_label() {
   return 1
 }
 
-reconcile_epics() {
-  local repo=$1 tsv scanned failed=0 number total has_epic
-  if ! tsv=$(gh issue list --repo "$repo" --state open --limit "$((LIMIT + 1))" \
-      --json number,labels,subIssuesSummary \
-      --jq '.[] | [.number, (.subIssuesSummary.total // 0), ([.labels[].name | ascii_downcase] | index(env.EPIC_LABEL | ascii_downcase) != null)] | @tsv'); then
-    echo "::warning::$repo: could not list open issues"
-    return 1
-  fi
-  scanned=$(grep -c . <<<"$tsv" || true)
-  if [ "$scanned" -gt "$LIMIT" ]; then
-    echo "::warning::$repo: more than $LIMIT open issues; those past $LIMIT were not reconciled. Raise LIMIT."
-  fi
-  while IFS=$'\t' read -r number total has_epic; do
-    [ -n "$number" ] || continue
-    if [ "$total" -gt 0 ] && [ "$has_epic" != true ]; then
-      edit_label "$repo" "$number" add "$EPIC_LABEL" || failed=1
-    elif [ "$total" -eq 0 ] && [ "$has_epic" = true ]; then
-      edit_label "$repo" "$number" remove "$EPIC_LABEL" || failed=1
-    fi
-  done < <(head -n "$LIMIT" <<<"$tsv")
+# search_field <field name>: the name the issue search uses for the field, as in
+# field.human-effort: lower-case, with each space a hyphen.
+search_field() { local name=${1,,}; printf 'field.%s' "${name// /-}"; }
+
+# search_open <repo> <qualifiers>: prints the number of each open issue in the repository that
+# the issue search finds with the qualifiers, one per line. Without a sort order, a search of
+# more than one page returns some issues twice.
+search_open() {
+  local repo=$1 qualifiers=$2 raw total read
+  # shellcheck disable=SC2016  # $search and $endCursor are GraphQL variables
+  raw=$(gh_read api graphql --paginate -f search="repo:$repo is:issue state:open $qualifiers sort:created-asc" -f query='
+      query($search: String!, $endCursor: String) {
+        search(type: ISSUE_ADVANCED, query: $search, first: 100, after: $endCursor) {
+          issueCount
+          pageInfo { hasNextPage endCursor }
+          nodes { ... on Issue { number } }
+        }
+      }') || return 1
+  total=$(jq -s '.[0].data.search.issueCount // 0' <<<"$raw")
+  read=$(jq -s '[.[].data.search.nodes[]] | length' <<<"$raw")
+  [ "$read" -ge "$total" ] || echo "::warning::$repo: the search '$qualifiers' read $read of $total open issues; the rest were not reconciled this run." >&2
+  jq -r '.data.search.nodes[].number' <<<"$raw" | sort -un
+}
+
+# relabel <repo> add|remove <label> <qualifiers>...: adds the label to, or removes it from, each
+# open issue that a search with any of the qualifiers finds.
+relabel() {
+  local repo=$1 action=$2 label=$3 qualifiers found numbers="" number failed=0
+  shift 3
+  for qualifiers in "$@"; do
+    found=$(search_open "$repo" "$qualifiers") || return 1
+    numbers+="$found"$'\n'
+  done
+  while read -r number; do
+    edit_label "$repo" "$number" "$action" "$label" || failed=1
+  done < <(grep . <<<"$numbers" | sort -un)
   return "$failed"
 }
 
-# Reads every open issue's labels and field values, once per repository, into ISSUES.
-# Call it directly, never in $(...), or the cache is lost with the subshell.
-declare -A ISSUES=()
-read_issue_state() {
-  local repo=$1 raw total read truncated
-  [ -z "${ISSUES[$repo]+set}" ] || return 0
-  # shellcheck disable=SC2016  # $owner, $repo and $endCursor are GraphQL variables
-  if ! raw=$(gh api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
-      query($owner: String!, $repo: String!, $endCursor: String) {
-        repository(owner: $owner, name: $repo) {
-          issues(first: 100, states: OPEN, after: $endCursor) {
-            totalCount
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              number
-              labels(first: 100) { totalCount nodes { name } }
-              issueFieldValues(first: 100) {
-                totalCount
-                nodes { ... on IssueFieldSingleSelectValue { field { ... on IssueFieldSingleSelect { name } } } }
-              }
-            }
-          }
-        }
-      }'); then
-    echo "::warning::$repo: could not read open issues and their field values"
-    return 1
-  fi
-  total=$(jq -s '.[0].data.repository.issues.totalCount // 0' <<<"$raw")
-  read=$(jq -s '[.[].data.repository.issues.nodes[]] | length' <<<"$raw")
-  [ "$read" -ge "$total" ] || echo "::warning::$repo: read $read of $total open issues; the rest were not reconciled this run."
-  truncated=$(jq -r '.data.repository.issues.nodes[]
-    | select(.labels.totalCount > 100 or .issueFieldValues.totalCount > 100) | .number' <<<"$raw" | paste -sd, -)
-  [ -z "$truncated" ] || echo "::warning::$repo: issue(s) #$truncated have over 100 labels or field values; their labels may be misread."
-  ISSUES[$repo]=$raw
+reconcile_epics() {
+  local repo=$1 failed=0
+  relabel "$repo" add "$EPIC_LABEL" "has:sub-issue -label:$EPIC_LABEL" || failed=1
+  relabel "$repo" remove "$EPIC_LABEL" "label:$EPIC_LABEL no:sub-issue" || failed=1
+  return "$failed"
 }
 
-# Prints one TSV row per open issue in ISSUES[repo]: <number> <is epic> <has the field> <has the flag>.
-field_rows() {
-  local repo=$1 field=$2 flag=$3
-  FIELD=$field FLAG=$flag jq -r '.data.repository.issues.nodes[]
-    | ([.labels.nodes[].name | ascii_downcase]) as $labels
-    | [ .number,
-        ($labels | index(env.EPIC_LABEL | ascii_downcase) != null),
-        ([.issueFieldValues.nodes[] | select(.field.name == env.FIELD)] | length > 0),
-        ($labels | index(env.FLAG | ascii_downcase) != null) ] | @tsv' <<<"${ISSUES[$repo]}"
-}
-
-apply_flag() {
-  local repo=$1 flag=$2 tsv=$3 failed=0 number is_epic has_field has_flag
-  while IFS=$'\t' read -r number is_epic has_field has_flag; do
-    [ -n "$number" ] || continue
-    if [ "$is_epic" != true ] && [ "$has_field" != true ]; then
-      [ "$has_flag" = true ] || edit_label "$repo" "$number" add "$flag" || failed=1
-    elif [ "$has_flag" = true ]; then
-      edit_label "$repo" "$number" remove "$flag" || failed=1
-    fi
-  done <<<"$tsv"
+# reconcile_flag <repo> <field> <flag>: the flag is on each open issue that is not an epic and
+# has no value in the field, and on no other open issue.
+reconcile_flag() {
+  local repo=$1 field=$2 flag=$3 failed=0
+  relabel "$repo" add "$flag" "-label:$flag no:$(search_field "$field") -label:$EPIC_LABEL" || failed=1
+  relabel "$repo" remove "$flag" "label:$flag has:$(search_field "$field")" "label:$flag label:$EPIC_LABEL" || failed=1
   return "$failed"
 }
 
@@ -164,7 +138,7 @@ apply_flag() {
 field_defined() {
   local repo=$1 field=$2 fields
   # shellcheck disable=SC2016  # GraphQL variables
-  fields=$(gh api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
+  fields=$(gh_read api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
       query($owner: String!, $repo: String!) {
         repository(owner: $owner, name: $repo) { issueFields(first: 100) { nodes { ... on IssueFieldSingleSelect { name } } } }
       }') || return 2
@@ -172,7 +146,7 @@ field_defined() {
 }
 
 main() {
-  local arg want=() repos repo tsv scanned=0 priced=0 read_ok=() rc
+  local arg want=() repos repo rc field flag color description
   for arg in "$@"; do
     case $arg in
       epics|priority|effort) want+=("$arg") ;;
@@ -196,52 +170,26 @@ main() {
     done <<<"$repos"
   fi
 
-  if [[ $wants == *" priority "* ]]; then
-    # Read every repository first: the check that the Priority field is readable counts
-    # across the organization, so a new repository whose few issues have no Priority yet
-    # is flagged rather than stopping the run.
-    while read -r repo; do
-      ensure_label "$repo" needs-priority D93F0B "Open issue has no Priority set (auto-managed by reconcile-issue-labels in mark-my-work/.github)" \
-        || record_failure "$repo: needs-priority label"
-      if read_issue_state "$repo"; then
-        read_ok+=("$repo")
-        tsv=$(field_rows "$repo" "$PRIORITY_FIELD" needs-priority)
-        scanned=$((scanned + $(grep -c . <<<"$tsv" || true)))
-        priced=$((priced + $(awk -F'\t' '$3 == "true"' <<<"$tsv" | grep -c . || true)))
-      else
-        record_failure "$repo: Priority read"
-      fi
-    done <<<"$repos"
-    if [ "$scanned" -gt 0 ] && [ "$priced" -eq 0 ]; then
-      record_failure "read $scanned open issues across the organization and none has a '$PRIORITY_FIELD' value; the field is almost certainly unreadable (renamed, or the token cannot see it). No needs-priority label was changed."
+  for arg in priority effort; do
+    [[ $wants == *" $arg "* ]] || continue
+    if [ "$arg" = priority ]; then
+      field=$PRIORITY_FIELD flag=needs-priority color=D93F0B description="Open issue has no Priority set (auto-managed by reconcile-issue-labels in mark-my-work/.github)"
     else
-      for repo in "${read_ok[@]}"; do
-        apply_flag "$repo" needs-priority "$(field_rows "$repo" "$PRIORITY_FIELD" needs-priority)" \
-          || record_failure "$repo: needs-priority reconcile"
-      done
+      field=$EFFORT_FIELD flag=needs-effort color=FBCA04 description="Open issue has no Human Effort set (auto-managed by reconcile-issue-labels in mark-my-work/.github)"
     fi
-  fi
-
-  if [[ $wants == *" effort "* ]]; then
     while read -r repo; do
-      ensure_label "$repo" needs-effort FBCA04 "Open issue has no Human Effort set (auto-managed by reconcile-issue-labels in mark-my-work/.github)" \
-        || record_failure "$repo: needs-effort label"
-      field_defined "$repo" "$EFFORT_FIELD"; rc=$?
+      ensure_label "$repo" "$flag" "$color" "$description" || record_failure "$repo: $flag label"
+      field_defined "$repo" "$field"; rc=$?
       if [ "$rc" -eq 2 ]; then
-        record_failure "$repo: could not read the issue field definitions; needs-effort left unchanged there."
+        record_failure "$repo: could not read the issue field definitions; $flag left unchanged there."
         continue
       elif [ "$rc" -eq 1 ]; then
-        record_failure "$repo: no issue field named '$EFFORT_FIELD' is visible; needs-effort left unchanged there."
+        record_failure "$repo: no issue field named '$field' is visible; $flag left unchanged there."
         continue
       fi
-      if read_issue_state "$repo"; then
-        apply_flag "$repo" needs-effort "$(field_rows "$repo" "$EFFORT_FIELD" needs-effort)" \
-          || record_failure "$repo: needs-effort reconcile"
-      else
-        record_failure "$repo: Human Effort read"
-      fi
+      reconcile_flag "$repo" "$field" "$flag" || record_failure "$repo: $flag reconcile"
     done <<<"$repos"
-  fi
+  done
 
   if [ "${#failures[@]}" -gt 0 ]; then
     echo "::error::${#failures[@]} reconcile failure(s): $(printf '%s; ' "${failures[@]}")"

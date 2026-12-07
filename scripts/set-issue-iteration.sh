@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Sets the Iteration field on the MMW board (the mark-my-work organization's project 2) for
 # every issue on the board that was closed as completed and has no Iteration: the iteration
-# whose dates contain the issue's closing date, in UTC. An Iteration already set is never
-# changed, so a value set by hand stays. The board's Insights sum Points by Iteration to show
+# whose dates contain the issue's closing date, in UTC. An epic (an issue with EPIC_LABEL) gets
+# no Iteration. An Iteration already set is never changed, so a value set by hand stays.
+# It finds those issues with the board's own filter, so a run reads no other board item: a read
+# of every item ran into HTTP 504 responses (mark-my-work/mmw#1367). The board's Insights sum Points by Iteration to show
 # velocity (mark-my-work/mmw#800).
 # First, while fewer than MIN_AHEAD iterations start after today (UTC), it adds the next
 # iteration: as long as the last one, starting the day after it ends, and titled with its own
@@ -16,10 +18,13 @@
 # iteration in the board's settings. One failed write never stops the rest; the script exits 1
 # at the end if any write failed or any closing date was in no iteration.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 PROJECT_NUMBER=2
 ITERATION_FIELD=Iteration
+EPIC_LABEL=Epic
 MIN_AHEAD=2
 TODAY=${TODAY:-$(date -u +%F)}   # TODAY is set only by the tests
 
@@ -31,7 +36,7 @@ record_failure() { failures+=("$1"); echo "::error::$1"; }
 read_board() {
   local raw
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
+  raw=$(gh_read api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
       query($owner: String!, $number: Int!, $field: String!) {
         organization(login: $owner) {
           projectV2(number: $number) {
@@ -89,22 +94,24 @@ add_iterations() {
   gh api graphql --input - <<<"$body" >/dev/null
 }
 
-# Prints one TSV row per completed issue on the board with no Iteration:
+# Prints one TSV row per completed issue on the board that has no Iteration and is not an epic:
 # <item id> <repository>#<number> <closing date> <iteration id> <iteration title>; both iteration
-# columns are empty when no iteration contains the closing date.
+# columns are empty when no iteration contains the closing date. The board's filter finds the
+# items; the checks below repeat it, so that an item the filter returns in error is never set.
 read_items() {
   local board=$1 raw total read
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql --paginate -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
-      query($owner: String!, $number: Int!, $field: String!, $endCursor: String) {
+  raw=$(gh_read api graphql --paginate -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" \
+      -f filter="is:issue is:closed reason:completed no:${ITERATION_FIELD,,} -label:$EPIC_LABEL" -f query='
+      query($owner: String!, $number: Int!, $field: String!, $filter: String!, $endCursor: String) {
         organization(login: $owner) {
           projectV2(number: $number) {
-            items(first: 100, after: $endCursor) {
+            items(first: 100, after: $endCursor, query: $filter) {
               totalCount
               pageInfo { hasNextPage endCursor }
               nodes {
                 id
-                content { ... on Issue { number state stateReason closedAt repository { nameWithOwner } } }
+                content { ... on Issue { number state stateReason closedAt repository { nameWithOwner } labels(first: 100) { nodes { name } } } }
                 fieldValueByName(name: $field) { ... on ProjectV2ItemFieldIterationValue { iterationId } }
               }
             }
@@ -114,11 +121,12 @@ read_items() {
   total=$(jq -s '.[0].data.organization.projectV2.items.totalCount // 0' <<<"$raw")
   read=$(jq -s '[.[].data.organization.projectV2.items.nodes[]] | length' <<<"$raw")
   [ "$read" -ge "$total" ] || echo "::warning::read $read of $total board items; the rest were not checked this run." >&2
-  jq -r --argjson board "$board" '
+  EPIC=$EPIC_LABEL jq -r --argjson board "$board" '
     def day: .[0:10] + "T00:00:00Z" | fromdateiso8601;
     .data.organization.projectV2.items.nodes[]
     | select(.content.state == "CLOSED" and .content.stateReason == "COMPLETED")
     | select(.fieldValueByName.iterationId == null)
+    | select(all(.content.labels.nodes[]?; (.name | ascii_downcase) != (env.EPIC | ascii_downcase)))
     | (.content.closedAt | day) as $closed
     | [ .id,
         "\(.content.repository.nameWithOwner)#\(.content.number)",

@@ -4,6 +4,8 @@
 # with issues enabled: the repositories the board's "Auto-add to project" workflows add from.
 # Those workflows add an item only when it is created or changed, so an item created during a
 # GitHub outage stays off the board until someone adds it (mark-my-work/mmw#1341).
+# It finds those items with GitHub's issue search, so a run reads no item that is on the board:
+# a read of every issue ran into HTTP 504 responses (mark-my-work/mmw#1367).
 # The board's "Item added to project" workflow gives each added item a Status. Once every item
 # is added, the script waits SETTLE_SECONDS for that workflow, then sets Status to Done on each
 # closed or merged item it added, as the board's "Item closed" workflow does for an item that
@@ -14,6 +16,8 @@
 #
 # One failed read or write never stops the rest; the script exits 1 at the end if any failed.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 PROJECT_NUMBER=2
@@ -25,7 +29,7 @@ failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
 
 list_repos() {
-  gh repo list "$OWNER" --visibility private --no-archived --limit 1000 \
+  gh_read repo list "$OWNER" --visibility private --no-archived --limit 1000 \
     --json nameWithOwner,hasIssuesEnabled \
     --jq '.[] | select(.hasIssuesEnabled) | .nameWithOwner'
 }
@@ -35,7 +39,7 @@ list_repos() {
 read_board() {
   local raw
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$STATUS_FIELD" -f query='
+  raw=$(gh_read api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$STATUS_FIELD" -f query='
       query($owner: String!, $number: Int!, $field: String!) {
         organization(login: $owner) {
           projectV2(number: $number) {
@@ -52,26 +56,31 @@ read_board() {
 
 # read_missing <repo> issues|pullRequests: prints one TSV row per item of that kind that is not
 # on the board: <content id> <repo>#<number> <state>, where state is OPEN, CLOSED or MERGED.
+# The search finds the items; the check of each item's projects repeats it, since the search
+# index can trail a change by a few seconds. Without a sort order, a search of more than one
+# page returns some items twice.
 read_missing() {
-  local repo=$1 kind=$2 raw total read
+  local repo=$1 kind=$2 is raw total read
+  case $kind in issues) is="issue" ;; pullRequests) is="pr" ;; esac
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="
-      query(\$owner: String!, \$name: String!, \$endCursor: String) {
-        repository(owner: \$owner, name: \$name) {
-          $kind(first: 100, after: \$endCursor) {
-            totalCount
-            pageInfo { hasNextPage endCursor }
-            nodes { id number state projectItems(first: 20) { nodes { project { number } } } }
+  raw=$(gh_read api graphql --paginate -f search="repo:$repo is:$is -project:$OWNER/$PROJECT_NUMBER sort:created-asc" -f query='
+      query($search: String!, $endCursor: String) {
+        search(type: ISSUE_ADVANCED, query: $search, first: 100, after: $endCursor) {
+          issueCount
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on Issue { id number state projectItems(first: 20) { nodes { project { number } } } }
+            ... on PullRequest { id number state projectItems(first: 20) { nodes { project { number } } } }
           }
         }
-      }") || return 1
-  total=$(jq -s --arg k "$kind" '.[0].data.repository[$k].totalCount // 0' <<<"$raw")
-  read=$(jq -s --arg k "$kind" '[.[].data.repository[$k].nodes[]] | length' <<<"$raw")
+      }') || return 1
+  total=$(jq -s '.[0].data.search.issueCount // 0' <<<"$raw")
+  read=$(jq -s '[.[].data.search.nodes[]] | length' <<<"$raw")
   [ "$read" -ge "$total" ] || echo "::warning::$repo: read $read of $total $kind; the rest were not checked this run." >&2
-  jq -r --arg k "$kind" --arg repo "$repo" --argjson number "$PROJECT_NUMBER" '
-    .data.repository[$k].nodes[]
+  jq -r --arg repo "$repo" --argjson number "$PROJECT_NUMBER" '
+    .data.search.nodes[]
     | select(all(.projectItems.nodes[]; .project.number != $number))
-    | [.id, "\($repo)#\(.number)", .state] | @tsv' <<<"$raw"
+    | [.id, "\($repo)#\(.number)", .state] | @tsv' <<<"$raw" | sort -u
 }
 
 # Prints the new item's id.
