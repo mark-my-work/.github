@@ -197,13 +197,13 @@ for pair in EPICS:epics PRIORITY:priority EFFORT:effort; do
   assert_contains "workflow: maps ${pair%%:*}" "$(cat "$wf")" "if [ \"\$${pair%%:*}\" = true ]; then selected+=(${pair#*:}); fi"
 done
 
-# --- A read GitHub ends with HTTP 504 is run again, so the run still succeeds
+# --- A read GitHub ends with HTTP 504 fails the run, with what identifies the request
 common
-reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 0 "$(fields_json 2:needs-priority:Priority)"
-reply_once 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 1 '' "$GATEWAY_TIMEOUT"
-reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw-hr *' 0 "$(fields_json)"
-out=$("$SCRIPT" priority 2>&1); assert_eq "504: exits 0" "$?" 0
-assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed, attempt 1 of 3"
-assert_contains "504: reconciles after the read is run again" "$(calls)" "issue edit 2 --repo mark-my-work/mmw --remove-label needs-priority"
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 1 '' "$GATEWAY_TIMEOUT"
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw-hr *' 0 "$(fields_json 5::Priority)"
+out=$("$SCRIPT" priority 2>&1); assert_eq "504: exits 1" "$?" 1
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
+assert_contains "504: records the failure" "$out" "mark-my-work/mmw: Priority read"
+assert_eq "504: reads once, never again" "$(calls | grep -c 'api graphql --paginate -f owner=mark-my-work -f repo=mmw ')" 1
 
 finish

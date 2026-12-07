@@ -127,13 +127,14 @@ assert_contains "workflow: runs the script" "$(cat "$wf")" "scripts/set-issue-po
 # shellcheck disable=SC2016  # the workflow's own text, not an expansion
 assert_contains "workflow: passes --dry-run" "$(cat "$wf")" 'if [ "$POINTS_DRY_RUN" = true ]; then args+=(--dry-run); fi'
 
-# --- A read GitHub ends with HTTP 504 is run again, so the run still succeeds
+# --- A read GitHub ends with HTTP 504 fails the run, with what identifies the request
 common
-reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 0 "$(issues_json 1:Low:Low:)"
-reply_once 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 1 '' "$GATEWAY_TIMEOUT"
-reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw-hr *' 0 "$(issues_json)"
-out=$("$SCRIPT" 2>&1); assert_eq "504: exits 0" "$?" 0
-assert_contains "504: reports the failed request" "$out" "X-GitHub-Request-Id AB12:CD34"
-assert_contains "504: sets Points after the read is run again" "$(calls)" "-f issue=I_1 -f field=IFN_points -F points=1"
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 1 '' "$GATEWAY_TIMEOUT"
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw-hr *' 0 "$(issues_json 9:High:Low:)"
+out=$("$SCRIPT" 2>&1); assert_eq "504: exits 1" "$?" 1
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
+assert_contains "504: records the failure" "$out" "mark-my-work/mmw: could not read the issues and their field values"
+assert_eq "504: reads once, never again" "$(calls | grep -c 'api graphql --paginate -f owner=mark-my-work -f repo=mmw ')" 1
+assert_contains "504: still sets Points in the next repository" "$(calls)" "-f issue=I_9 -f field=IFN_points -F points=3"
 
 finish

@@ -29,14 +29,6 @@ reply_first() {
   { tail -n 1 "$STUB_DIR/rules.tsv"; sed '$d' "$STUB_DIR/rules.tsv"; } > "$STUB_DIR/rules.new"
   mv "$STUB_DIR/rules.new" "$STUB_DIR/rules.tsv"
 }
-# Like reply_first, but the rule answers one call only, so a test can make a call fail and
-# then succeed.
-reply_once() {
-  reply_first "$@"
-  sed -i '1s/$/\tonce/' "$STUB_DIR/rules.tsv"
-}
-# gh_read in scripts/gh-read.sh waits between attempts; the tests do not.
-export GH_READ_PAUSE_SECONDS=0
 # What gh writes to stderr, with GH_DEBUG=api, for a request GitHub ended with HTTP 504.
 # shellcheck disable=SC2034  # used by the tests that source this file
 GATEWAY_TIMEOUT=$(printf '%s\n' '* Request at 2026-12-07 00:26:27.1 +0000 UTC m=+0.1' '> POST /graphql HTTP/1.1' '' \
