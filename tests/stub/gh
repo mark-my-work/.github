@@ -5,10 +5,14 @@ printf '%s\n' "$*" >> "$STUB_DIR/calls.log"
 if [[ " $* " == *" --input - "* ]]; then cat > "$STUB_DIR/input.$(wc -l < "$STUB_DIR/calls.log")"; fi
 args="$*"; jq_expr=""; prev=""
 for a in "$@"; do [ "$prev" = "--jq" ] && jq_expr="$a"; prev="$a"; done
-while IFS=$'\t' read -r pattern status file; do
+mapfile -t rules < "$STUB_DIR/rules.tsv"
+for i in "${!rules[@]}"; do
+  IFS=$'\t' read -r pattern status file once <<<"${rules[$i]}"
   [ -n "$pattern" ] || continue
   # shellcheck disable=SC2053  # the pattern is a glob on purpose
   if [[ "$args" == $pattern ]]; then
+    # A rule marked once answers one call, then is removed.
+    [ "$once" != once ] || sed -i "$((i + 1))d" "$STUB_DIR/rules.tsv"
     [ ! -f "$STUB_DIR/$file.err" ] || cat "$STUB_DIR/$file.err" >&2
     if [ -n "$jq_expr" ] && [ "$status" -eq 0 ]; then
       # Real gh exits 1 when its --jq expression fails; so does this.
@@ -18,6 +22,6 @@ while IFS=$'\t' read -r pattern status file; do
     fi
     exit "$status"
   fi
-done < "$STUB_DIR/rules.tsv"
+done
 echo "stub gh: no rule for: $args" >&2
 exit 97

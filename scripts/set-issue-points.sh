@@ -13,6 +13,8 @@
 # One failure never stops the rest: each repository and each write is isolated, every
 # failed read or write is recorded, and the script exits 1 at the end if any happened.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 POINTS_FIELD=Points
@@ -25,7 +27,7 @@ failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
 
 list_repos() {
-  gh repo list "$OWNER" --visibility private --no-archived --limit 1000 \
+  gh_read repo list "$OWNER" --visibility private --no-archived --limit 1000 \
     --json nameWithOwner,hasIssuesEnabled \
     --jq '.[] | select(.hasIssuesEnabled) | .nameWithOwner'
 }
@@ -35,7 +37,7 @@ list_repos() {
 points_field_id() {
   local repo=$1 fields id
   # shellcheck disable=SC2016  # GraphQL variables
-  fields=$(gh api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
+  fields=$(gh_read api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
       query($owner: String!, $repo: String!) {
         repository(owner: $owner, name: $repo) { issueFields(first: 100) { nodes { ... on IssueFieldNumber { id name } } } }
       }') || return 2
@@ -49,7 +51,7 @@ points_field_id() {
 read_issues() {
   local repo=$1 raw total read truncated
   # shellcheck disable=SC2016  # $owner, $repo and $endCursor are GraphQL variables
-  raw=$(gh api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
+  raw=$(gh_read api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
       query($owner: String!, $repo: String!, $endCursor: String) {
         repository(owner: $owner, name: $repo) {
           issues(first: 100, after: $endCursor) {

@@ -14,6 +14,8 @@
 #
 # One failed read or write never stops the rest; the script exits 1 at the end if any failed.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 PROJECT_NUMBER=2
@@ -25,7 +27,7 @@ failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
 
 list_repos() {
-  gh repo list "$OWNER" --visibility private --no-archived --limit 1000 \
+  gh_read repo list "$OWNER" --visibility private --no-archived --limit 1000 \
     --json nameWithOwner,hasIssuesEnabled \
     --jq '.[] | select(.hasIssuesEnabled) | .nameWithOwner'
 }
@@ -35,7 +37,7 @@ list_repos() {
 read_board() {
   local raw
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$STATUS_FIELD" -f query='
+  raw=$(gh_read api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$STATUS_FIELD" -f query='
       query($owner: String!, $number: Int!, $field: String!) {
         organization(login: $owner) {
           projectV2(number: $number) {
@@ -55,7 +57,7 @@ read_board() {
 read_missing() {
   local repo=$1 kind=$2 raw total read
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="
+  raw=$(gh_read api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="
       query(\$owner: String!, \$name: String!, \$endCursor: String) {
         repository(owner: \$owner, name: \$name) {
           $kind(first: 100, after: \$endCursor) {

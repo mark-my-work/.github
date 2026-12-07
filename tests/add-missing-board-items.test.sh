@@ -117,4 +117,12 @@ assert_contains "workflow: passes --dry-run" "$(cat "$wf")" 'if [ "$BOARD_ITEMS_
 assert_eq "workflow: adds the items before it sets Iteration" \
   "$(grep -n -e 'scripts/add-missing-board-items.sh' -e 'scripts/set-issue-iteration.sh' "$wf" | head -n 1 | grep -c add-missing)" 1
 
+# --- A read GitHub ends with HTTP 504 is run again, so the run still succeeds
+common
+issues_of mmw "$(page issues '1|OPEN|')"
+reply_once 'api graphql --paginate -f owner=mark-my-work -f name=mmw *issues(first*' 1 '' "$GATEWAY_TIMEOUT"
+out=$("$SCRIPT" 2>&1); assert_eq "504: exits 0" "$?" 0
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed, attempt 1 of 3"
+assert_contains "504: adds the item after the read is run again" "$(calls)" "-f project=PVT_1 -f content=C_1 "
+
 finish

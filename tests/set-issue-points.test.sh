@@ -127,4 +127,13 @@ assert_contains "workflow: runs the script" "$(cat "$wf")" "scripts/set-issue-po
 # shellcheck disable=SC2016  # the workflow's own text, not an expansion
 assert_contains "workflow: passes --dry-run" "$(cat "$wf")" 'if [ "$POINTS_DRY_RUN" = true ]; then args+=(--dry-run); fi'
 
+# --- A read GitHub ends with HTTP 504 is run again, so the run still succeeds
+common
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 0 "$(issues_json 1:Low:Low:)"
+reply_once 'api graphql --paginate -f owner=mark-my-work -f repo=mmw *' 1 '' "$GATEWAY_TIMEOUT"
+reply 'api graphql --paginate -f owner=mark-my-work -f repo=mmw-hr *' 0 "$(issues_json)"
+out=$("$SCRIPT" 2>&1); assert_eq "504: exits 0" "$?" 0
+assert_contains "504: reports the failed request" "$out" "X-GitHub-Request-Id AB12:CD34"
+assert_contains "504: sets Points after the read is run again" "$(calls)" "-f issue=I_1 -f field=IFN_points -F points=1"
+
 finish

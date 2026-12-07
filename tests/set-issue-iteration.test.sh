@@ -155,4 +155,12 @@ assert_contains "workflow: runs the script" "$(cat "$wf")" "scripts/set-issue-it
 # shellcheck disable=SC2016  # the workflow's own text, not an expansion
 assert_contains "workflow: passes --dry-run" "$(cat "$wf")" 'if [ "$ITERATION_DRY_RUN" = true ]; then args+=(--dry-run); fi'
 
+# --- A read GitHub ends with HTTP 504 is run again, so the run still succeeds
+common
+reply 'api graphql --paginate *' 0 "$(items_json '1|CLOSED|COMPLETED|2026-06-01T00:00:00Z|')"
+reply_once 'api graphql --paginate *' 1 '' "$GATEWAY_TIMEOUT"
+out=$("$SCRIPT" 2>&1); assert_eq "504: exits 0" "$?" 0
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed, attempt 1 of 3"
+assert_contains "504: sets the Iteration after the read is run again" "$(calls)" "-f item=PVTI_1 -f field=PVTIF_1 -f iteration=it1"
+
 finish

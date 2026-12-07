@@ -16,6 +16,8 @@
 # iteration in the board's settings. One failed write never stops the rest; the script exits 1
 # at the end if any write failed or any closing date was in no iteration.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 PROJECT_NUMBER=2
@@ -31,7 +33,7 @@ record_failure() { failures+=("$1"); echo "::error::$1"; }
 read_board() {
   local raw
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
+  raw=$(gh_read api graphql -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
       query($owner: String!, $number: Int!, $field: String!) {
         organization(login: $owner) {
           projectV2(number: $number) {
@@ -95,7 +97,7 @@ add_iterations() {
 read_items() {
   local board=$1 raw total read
   # shellcheck disable=SC2016  # GraphQL variables
-  raw=$(gh api graphql --paginate -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
+  raw=$(gh_read api graphql --paginate -f owner="$OWNER" -F number="$PROJECT_NUMBER" -f field="$ITERATION_FIELD" -f query='
       query($owner: String!, $number: Int!, $field: String!, $endCursor: String) {
         organization(login: $owner) {
           projectV2(number: $number) {

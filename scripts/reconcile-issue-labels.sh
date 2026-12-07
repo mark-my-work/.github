@@ -12,6 +12,8 @@
 # issue with over 100 labels or field values) is warned and not recorded.
 # Label names are compared without regard to case, as GitHub compares them.
 set -uo pipefail
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 OWNER=mark-my-work
 EPIC_LABEL=Epic
@@ -24,7 +26,7 @@ failures=()
 record_failure() { failures+=("$1"); echo "::error::$1"; }
 
 list_repos() {
-  gh repo list "$OWNER" --visibility private --no-archived --limit 1000 \
+  gh_read repo list "$OWNER" --visibility private --no-archived --limit 1000 \
     --json nameWithOwner,hasIssuesEnabled \
     --jq '.[] | select(.hasIssuesEnabled) | .nameWithOwner'
 }
@@ -34,7 +36,7 @@ declare -A LABELS=()
 read_labels() {
   local repo=$1 names
   [ -z "${LABELS[$repo]+set}" ] || return 0
-  names=$(gh api "repos/$repo/labels" --paginate --jq '.[].name | ascii_downcase') || return 1
+  names=$(gh_read api "repos/$repo/labels" --paginate --jq '.[].name | ascii_downcase') || return 1
   LABELS[$repo]=$'\n'"$names"$'\n'
 }
 
@@ -66,7 +68,7 @@ edit_label() {
     return 0
   fi
   if [ "$action" = remove ]; then
-    present=$(LABEL=$label gh issue view "$number" --repo "$repo" --json labels \
+    present=$(LABEL=$label gh_read issue view "$number" --repo "$repo" --json labels \
       --jq 'any(.labels[].name; ascii_downcase == (env.LABEL | ascii_downcase))' 2>/dev/null || true)
     if [ "$present" != true ]; then
       echo "$repo#$number: $label no longer present (concurrent removal, or state unreadable) -- treating removal as done."
@@ -79,7 +81,7 @@ edit_label() {
 
 reconcile_epics() {
   local repo=$1 tsv scanned failed=0 number total has_epic
-  if ! tsv=$(gh issue list --repo "$repo" --state open --limit "$((LIMIT + 1))" \
+  if ! tsv=$(gh_read issue list --repo "$repo" --state open --limit "$((LIMIT + 1))" \
       --json number,labels,subIssuesSummary \
       --jq '.[] | [.number, (.subIssuesSummary.total // 0), ([.labels[].name | ascii_downcase] | index(env.EPIC_LABEL | ascii_downcase) != null)] | @tsv'); then
     echo "::warning::$repo: could not list open issues"
@@ -107,7 +109,7 @@ read_issue_state() {
   local repo=$1 raw total read truncated
   [ -z "${ISSUES[$repo]+set}" ] || return 0
   # shellcheck disable=SC2016  # $owner, $repo and $endCursor are GraphQL variables
-  if ! raw=$(gh api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
+  if ! raw=$(gh_read api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
       query($owner: String!, $repo: String!, $endCursor: String) {
         repository(owner: $owner, name: $repo) {
           issues(first: 100, states: OPEN, after: $endCursor) {
@@ -164,7 +166,7 @@ apply_flag() {
 field_defined() {
   local repo=$1 field=$2 fields
   # shellcheck disable=SC2016  # GraphQL variables
-  fields=$(gh api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
+  fields=$(gh_read api graphql -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
       query($owner: String!, $repo: String!) {
         repository(owner: $owner, name: $repo) { issueFields(first: 100) { nodes { ... on IssueFieldSingleSelect { name } } } }
       }') || return 2
