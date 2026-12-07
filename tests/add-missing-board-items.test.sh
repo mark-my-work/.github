@@ -125,7 +125,7 @@ assert_eq "workflow: adds the items before it sets Iteration" \
 common
 reply_first 'api graphql --paginate -f search=repo:mark-my-work/mmw is:issue *' 1 '' "$GATEWAY_TIMEOUT"
 out=$("$SCRIPT" 2>&1); assert_eq "504: exits 1" "$?" 1
-assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql, page 1; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
 assert_eq "504: searches mmw's issues once, never again, and its pull requests once" "$(calls | grep -c -- '-f search=repo:mark-my-work/mmw ')" 2
 
 finish

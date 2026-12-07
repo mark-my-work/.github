@@ -167,7 +167,7 @@ assert_contains "workflow: passes --dry-run" "$(cat "$wf")" 'if [ "$ITERATION_DR
 common
 reply 'api graphql --paginate *' 1 '' "$GATEWAY_TIMEOUT"
 out=$("$SCRIPT" 2>&1); assert_eq "504: exits 1" "$?" 1
-assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql, page 1; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
 assert_eq "504: reads once, never again" "$(calls | grep -c 'api graphql --paginate')" 1
 
 finish

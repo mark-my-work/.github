@@ -27,11 +27,16 @@ gh_read() {
 }
 
 # gh_read_report <debug file>: writes the warning for the last request in the debug file to
-# stderr.
+# stderr. The debug file holds the requests of one read, one for each page of a paginated read,
+# so the last request's page is the number of requests in it.
 gh_read_report() {
-  local debug=$1 block started target took status request_id body message
+  local debug=$1 text page block started target took status request_id body message
+  # GitHub's HTML error pages end their lines with \r\n, and the workflow log starts a new line
+  # at each \r: left in, a \r ends the warning in the middle of the response body.
+  text=$(tr -d '\r' <"$debug")
+  page=$(grep -c '^\* Request at ' <<<"$text")
   # The last request's lines: from its "* Request at" line to the end of the file.
-  block=$(awk '/^\* Request at /{n=NR} {line[NR]=$0} END{for(i=n;i<=NR;i++) if(n) print line[i]}' "$debug")
+  block=$(awk '/^\* Request at /{n=NR} {line[NR]=$0} END{for(i=n;i<=NR;i++) if(n) print line[i]}' <<<"$text")
   started=$(sed -n 's/^\* Request at \([0-9-]* [0-9:.]* [-+][0-9]*\).*/\1/p' <<<"$block" | head -n 1)
   target=$(sed -n 's/^> \([A-Z]* [^ ]*\) HTTP.*/\1/p' <<<"$block" | head -n 1)
   took=$(sed -n 's/^\* Request took //p' <<<"$block" | head -n 1)
@@ -39,7 +44,12 @@ gh_read_report() {
   request_id=$(sed -n 's/^< X-Github-Request-Id: //p' <<<"$block" | head -n 1)
   # The response body: the lines after the last response header, up to "* Request took".
   body=$(awk '/^< /{n=NR; delete b; next} n && /^\* Request took /{exit} n{b[NR]=$0} END{for(i=n+1;i<=NR;i++) if(i in b) print b[i]}' <<<"$block" \
-    | tr -s ' \n\t' ' ' | sed 's/^ //; s/ $//' | cut -c 1-400)
-  message=$(grep -v '^[*<>] \|^[*<>]$' "$debug" | grep '^gh: ' | tail -n 1)
-  echo "::warning::GitHub API read failed: ${target:-no request line}; started ${started:-unknown}; took ${took:-unknown}; HTTP ${status:-no response}; X-GitHub-Request-Id ${request_id:-none}; ${message:-gh gave no message}; response: ${body:-none}" >&2
+    | tr -s ' \n\t' ' ' | sed 's/^ //; s/ $//')
+  # An HTML error page starts with a comment, a style sheet and markup: keep only its text.
+  if [[ $body == '<'* ]]; then
+    body=$(sed -E 's/<!--([^-]|-[^-])*-->//g; s/<(style|script)[^>]*>[^<]*<\/(style|script)>//g; s/<[^>]*>/ /g; s/ +/ /g; s/^ //; s/ $//' <<<"$body")
+  fi
+  body=$(cut -c 1-400 <<<"$body")
+  message=$(grep -v '^[*<>] \|^[*<>]$' <<<"$text" | grep '^gh: ' | tail -n 1)
+  echo "::warning::GitHub API read failed: ${target:-no request line}, page $page; started ${started:-unknown}; took ${took:-unknown}; HTTP ${status:-no response}; X-GitHub-Request-Id ${request_id:-none}; ${message:-gh gave no message}; response: ${body:-none}" >&2
 }

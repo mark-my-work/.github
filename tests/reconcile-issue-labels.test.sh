@@ -175,7 +175,7 @@ common
 reply_first "api graphql --paginate -f search=repo:mark-my-work/mmw is:issue state:open $ADD_PRIORITY sort:created-asc *" 1 '' "$GATEWAY_TIMEOUT"
 found mmw-hr "$ADD_PRIORITY" 5
 out=$("$SCRIPT" priority 2>&1); assert_eq "504: exits 1" "$?" 1
-assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
+assert_contains "504: reports the failed request" "$out" "::warning::GitHub API read failed: POST /graphql, page 1; started 2026-12-07 00:26:27.1 +0000; took 10.2s; HTTP 504; X-GitHub-Request-Id AB12:CD34;"
 assert_contains "504: records the failure" "$out" "mark-my-work/mmw: needs-priority reconcile"
 assert_eq "504: searches once, never again" "$(calls | grep -c -- "-f search=repo:mark-my-work/mmw is:issue state:open $ADD_PRIORITY ")" 1
 assert_contains "504: still reconciles the other repository" "$(calls)" "issue edit 5 --repo mark-my-work/mmw-hr --add-label needs-priority"
