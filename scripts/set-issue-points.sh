@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Sets the Points field on every issue, open or closed, in every private repository of
-# mark-my-work, whose Points is blank and whose Human Effort and Implementation Risk are
-# both set: Points = Human Effort's weight x Implementation Risk's weight.
+# mark-my-work, that has no Points, has both Human Effort and Implementation Risk, and is not
+# an epic (has no EPIC_LABEL): Points = Human Effort's weight x Implementation Risk's weight.
+# It finds those issues with GitHub's issue search, so a run reads no other issue: a read of
+# every issue, with every field value, ran into HTTP 504 responses (mark-my-work/mmw#1367).
 #   Human Effort:        Low 1, Medium 2, High 3
 #   Implementation Risk: Low 1, Medium 2, High 4
 # A Points value already set is never changed, so a value set by hand stays.
@@ -20,6 +22,7 @@ OWNER=mark-my-work
 POINTS_FIELD=Points
 EFFORT_FIELD='Human Effort'
 RISK_FIELD='Implementation Risk'
+EPIC_LABEL=Epic
 declare -A EFFORT_WEIGHT=([Low]=1 [Medium]=2 [High]=3)
 declare -A RISK_WEIGHT=([Low]=1 [Medium]=2 [High]=4)
 
@@ -46,18 +49,25 @@ points_field_id() {
   printf '%s\n' "$id"
 }
 
-# Prints one TSV row per issue, open or closed: <number> <node id> <Human Effort> <Implementation Risk> <has Points>.
-# An empty column is a blank field.
+# search_field <field name>: the name the issue search uses for the field, as in
+# field.human-effort: lower-case, with each space a hyphen.
+search_field() { local name=${1,,}; printf 'field.%s' "${name// /-}"; }
+
+# Prints one TSV row per issue the search finds: <number> <node id> <Human Effort> <Implementation Risk> <has Points>.
+# An empty column is a blank field. The caller checks the fields again: the search index can
+# trail a change to an issue's fields by a few seconds.
 read_issues() {
-  local repo=$1 raw total read truncated
-  # shellcheck disable=SC2016  # $owner, $repo and $endCursor are GraphQL variables
-  raw=$(gh_read api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query='
-      query($owner: String!, $repo: String!, $endCursor: String) {
-        repository(owner: $owner, name: $repo) {
-          issues(first: 100, after: $endCursor) {
-            totalCount
-            pageInfo { hasNextPage endCursor }
-            nodes {
+  local repo=$1 search raw total read truncated
+  # Without a sort order, a search of more than one page returns some issues twice.
+  search="repo:$repo is:issue no:$(search_field "$POINTS_FIELD") -label:$EPIC_LABEL has:$(search_field "$EFFORT_FIELD") has:$(search_field "$RISK_FIELD") sort:created-asc"
+  # shellcheck disable=SC2016  # $search and $endCursor are GraphQL variables
+  raw=$(gh_read api graphql --paginate -f search="$search" -f query='
+      query($search: String!, $endCursor: String) {
+        search(type: ISSUE_ADVANCED, query: $search, first: 100, after: $endCursor) {
+          issueCount
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on Issue {
               number
               id
               issueFieldValues(first: 100) {
@@ -71,12 +81,12 @@ read_issues() {
           }
         }
       }') || return 1
-  total=$(jq -s '.[0].data.repository.issues.totalCount // 0' <<<"$raw")
-  read=$(jq -s '[.[].data.repository.issues.nodes[]] | length' <<<"$raw")
+  total=$(jq -s '.[0].data.search.issueCount // 0' <<<"$raw")
+  read=$(jq -s '[.[].data.search.nodes[]] | length' <<<"$raw")
   [ "$read" -ge "$total" ] || echo "::warning::$repo: read $read of $total issues; the rest were not checked this run." >&2
-  truncated=$(jq -r '.data.repository.issues.nodes[] | select(.issueFieldValues.totalCount > 100) | .number' <<<"$raw" | paste -sd, -)
+  truncated=$(jq -r '.data.search.nodes[] | select(.issueFieldValues.totalCount > 100) | .number' <<<"$raw" | paste -sd, -)
   [ -z "$truncated" ] || echo "::warning::$repo: issue(s) #$truncated have over 100 field values; their fields may be misread." >&2
-  EFFORT=$EFFORT_FIELD RISK=$RISK_FIELD POINTS=$POINTS_FIELD jq -r '.data.repository.issues.nodes[]
+  EFFORT=$EFFORT_FIELD RISK=$RISK_FIELD POINTS=$POINTS_FIELD jq -r '.data.search.nodes[]
     | (.issueFieldValues.nodes | map(select(.field.name != null))) as $v
     | [ .number, .id,
         (first($v[] | select(.field.name == env.EFFORT) | .name) // ""),
