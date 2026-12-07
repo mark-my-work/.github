@@ -10,16 +10,18 @@ BOARD='{"data":{"organization":{"projectV2":{"id":"PVT_1","field":{"id":"PVTIF_1
   "iterations":[{"id":"it2","title":"Iteration 2","startDate":"2026-06-15","duration":14}],
   "completedIterations":[{"id":"it1","title":"Iteration 1","startDate":"2026-06-01","duration":14}]}}}}}}'
 
-# items_json "<n>|<state>|<stateReason>|<closedAt>|<iteration id>" ... -> one GraphQL page.
-# An empty part is a blank value; the state "PR" stands for a board item that is not an issue.
+# items_json "<n>|<state>|<stateReason>|<closedAt>|<iteration id>|<labels, comma-separated>" ...
+# -> one GraphQL page. An empty part is a blank value; the state "PR" stands for a board item
+# that is not an issue.
 items_json() {
-  local spec nodes=() n s r c i
+  local spec nodes=() n s r c i l
   for spec in "$@"; do
-    IFS='|' read -r n s r c i <<<"$spec"
-    nodes+=("$(jq -cn --argjson n "$n" --arg s "$s" --arg r "$r" --arg c "$c" --arg i "$i" '{id: ("PVTI_\($n)"),
+    IFS='|' read -r n s r c i l <<<"$spec"
+    nodes+=("$(jq -cn --argjson n "$n" --arg s "$s" --arg r "$r" --arg c "$c" --arg i "$i" --arg l "$l" '{id: ("PVTI_\($n)"),
       content: (if $s == "PR" then {} else {number: $n, state: $s,
         stateReason: (if $r == "" then null else $r end), closedAt: (if $c == "" then null else $c end),
-        repository: {nameWithOwner: "mark-my-work/mmw"}} end),
+        repository: {nameWithOwner: "mark-my-work/mmw"},
+        labels: {nodes: ($l | split(",") | map(select(. != "")) | map({name: .}))}} end),
       fieldValueByName: (if $i == "" then null else {iterationId: $i} end)}')")
   done
   printf '{"data":{"organization":{"projectV2":{"items":{"totalCount":%s,"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}}' "${TOTAL:-${#nodes[@]}}" "$(IFS=,; echo "${nodes[*]}")"
@@ -43,7 +45,9 @@ reply 'api graphql --paginate *' 0 "$(items_json \
   '4|CLOSED|COMPLETED|2026-06-20T10:00:00Z|it1' \
   '5|CLOSED|NOT_PLANNED|2026-06-20T10:00:00Z|' \
   '6|OPEN|||' \
-  '7|PR|||')"
+  '7|PR|||' \
+  '8|CLOSED|COMPLETED|2026-06-03T00:00:00Z||Epic' \
+  '9|CLOSED|COMPLETED|2026-06-03T00:00:00Z||epic')"
 out=$("$SCRIPT" 2>&1); assert_eq "match: exits 0" "$?" 0
 log=$(calls)
 assert_contains "match: the first day of an iteration is in it" "$log" "-f project=PVT_1 -f item=PVTI_1 -f field=PVTIF_1 -f iteration=it1"
@@ -53,6 +57,10 @@ assert_absent  "match: leaves an Iteration already set" "$log" "-f item=PVTI_4 "
 assert_absent  "match: skips an issue closed as not planned" "$log" "-f item=PVTI_5 "
 assert_absent  "match: skips an open issue" "$log" "-f item=PVTI_6 "
 assert_absent  "match: skips an item that is not an issue" "$log" "-f item=PVTI_7 "
+assert_absent  "match: skips an epic" "$log" "-f item=PVTI_8 "
+assert_absent  "match: skips an epic whose label differs only in case" "$log" "-f item=PVTI_9 "
+assert_contains "match: reads only the board items the filter finds" "$log" "-f filter=is:issue is:closed reason:completed no:iteration -label:Epic -f query="
+assert_contains "match: passes the filter to the board's items" "$log" "items(first: 100, after: \$endCursor, query: \$filter)"
 assert_contains "match: reports each value set by title" "$out" "mark-my-work/mmw#3: Iteration 2"
 
 # --- A dry run reports and writes nothing
